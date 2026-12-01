@@ -1,0 +1,470 @@
+/**
+ * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+#include "driver/ascend_hal.h"
+#include "gtest/gtest.h"
+#include "mockcpp/mockcpp.hpp"
+#include "securec.h"
+#define private public
+#define protected public
+#include "runtime.hpp"
+#include "raw_device.hpp"
+#include "thread_local_container.hpp"
+#include "rt_unwrap.h"
+#include "rts_snapshot.h"
+#include "global_state_manager.hpp"
+#include "api_decorator.hpp"
+#include "snapshot_process_helper.hpp"
+#include "device_snapshot.hpp"
+#undef private
+#undef protected
+
+using namespace testing;
+using namespace cce::runtime;
+
+class SnapshotTest : public testing::Test
+{
+protected:
+    static void SetUpTestCase()
+    {
+    }
+
+    static void TearDownTestCase()
+    {
+    }
+
+    virtual void SetUp()
+    {
+        rtError_t error = rtSetDevice(0);
+        ASSERT_EQ(error, RT_ERROR_NONE);
+
+        device_ = Runtime::Instance()->GetDevice(0, 0);
+        ASSERT_NE(device_, nullptr);
+
+        deviceSnapshot_ = new (std::nothrow) DeviceSnapshot(device_);
+        ASSERT_NE(deviceSnapshot_, nullptr);
+
+        eventPool_ = new (std::nothrow) EventExpandingPool(device_);
+        ASSERT_NE(eventPool_, nullptr);
+    }
+
+    virtual void TearDown()
+    {
+        DELETE_O(deviceSnapshot_);
+        DELETE_O(eventPool_);
+        rtDeviceReset(0);
+        GlobalMockObject::verify();
+    }
+
+    Device* device_{nullptr};
+    DeviceSnapshot* deviceSnapshot_{nullptr};
+    EventExpandingPool* eventPool_{nullptr};
+};
+
+TEST_F(SnapshotTest, Lock_Unlock)
+{
+    rtError_t error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    rtProcessState state;
+    error = rtSnapShotProcessGetState(&state);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    EXPECT_EQ(state, RT_PROCESS_STATE_LOCKED);
+    error = rtSnapShotProcessUnlock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    error = rtSnapShotProcessGetState(&state);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    EXPECT_EQ(state, RT_PROCESS_STATE_RUNNING);
+}
+
+TEST_F(SnapshotTest, LockFailed)
+{
+    rtError_t error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_ERROR_SNAPSHOT_LOCK_FAILED);
+    error = rtSnapShotProcessUnlock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+}
+
+TEST_F(SnapshotTest, UnlockFailed)
+{
+    const rtError_t error = rtSnapShotProcessUnlock();
+    EXPECT_EQ(error, ACL_ERROR_SNAPSHOT_UNLOCK_FAILED);
+}
+
+TEST_F(SnapshotTest, BackUpFailed)
+{
+    const rtError_t error = rtSnapShotProcessBackup();
+    EXPECT_EQ(error, ACL_ERROR_SNAPSHOT_BACKUP_FAILED);
+}
+
+TEST_F(SnapshotTest, RestoreFailed)
+{
+    const rtError_t error = rtSnapShotProcessRestore();
+    EXPECT_EQ(error, ACL_ERROR_SNAPSHOT_RESTORE_FAILED);
+}
+
+TEST_F(SnapshotTest, StateToString)
+{
+    EXPECT_STREQ(GlobalStateManager::StateToString(RT_PROCESS_STATE_BACKED_UP), "BACKED_UP");
+    EXPECT_STREQ(GlobalStateManager::StateToString(RT_PROCESS_STATE_MAX), "UNKNOWN");
+}
+
+TEST_F(SnapshotTest, ForceUnlocked)
+{
+    GlobalStateManager::GetInstance().ForceUnlocked();
+    rtProcessState state;
+    const auto error = rtSnapShotProcessGetState(&state);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    EXPECT_EQ(state, RT_PROCESS_STATE_RUNNING);
+}
+
+TEST_F(SnapshotTest, ForceUnlockedAfterLocked)
+{
+    rtError_t error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    GlobalStateManager::GetInstance().ForceUnlocked();
+    rtProcessState state;
+    error = rtSnapShotProcessGetState(&state);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    EXPECT_EQ(state, RT_PROCESS_STATE_RUNNING);
+}
+
+TEST_F(SnapshotTest, GetStateNull)
+{
+    rtError_t error = rtSnapShotProcessGetState(NULL);
+    EXPECT_EQ(error, ACL_ERROR_RT_PARAM_INVALID);
+}
+
+static uint32_t rtSnapShotCallBackUt(int32_t devId, void *args)
+{
+    std::cout << "snap shot call back" << std::endl;
+    return 0U;
+}
+
+static uint32_t rtSnapShotCallBackUtFailed(int32_t devId, void *args)
+{
+    std::cout << "snap shot call back failed" << std::endl;
+    return 1U;
+}
+
+TEST_F(SnapshotTest, Chip_Support)
+{
+    Runtime *rtInstance = (Runtime *)Runtime::Instance();
+    rtChipType_t oldChipType = rtInstance->GetChipType();
+    rtInstance->SetChipType(CHIP_CLOUD);
+    GlobalContainer::SetRtChipType(CHIP_CLOUD);
+
+    rtError_t error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+    rtProcessState state;
+    error = rtSnapShotProcessGetState(&state);
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+    error = rtSnapShotProcessUnlock();
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+    error = rtSnapShotProcessBackup();
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+    error = rtSnapShotProcessRestore();
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+    error = rtSnapShotCallbackRegister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt, nullptr);
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+    error = rtSnapShotCallbackUnregister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt);
+    EXPECT_EQ(error, ACL_ERROR_RT_FEATURE_NOT_SUPPORT);
+
+    rtInstance->SetChipType(oldChipType);
+    GlobalContainer::SetRtChipType(oldChipType);
+    GlobalMockObject::verify();
+}
+
+TEST_F(SnapshotTest, SnapShotCallbackUnregisterFailed)
+{
+    const auto error = rtSnapShotCallbackUnregister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt);
+    EXPECT_EQ(error, ACL_ERROR_RT_PARAM_INVALID);
+}
+
+TEST_F(SnapshotTest, SnapShotCallbackRegister)
+{
+    rtError_t error = rtSnapShotCallbackRegister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt, nullptr);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    error = rtSnapShotCallbackRegister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt, nullptr);
+    EXPECT_EQ(error, ACL_ERROR_SNAPSHOT_REGISTER_CALLBACK_FAILED);
+    error = rtSnapShotCallbackUnregister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    error = rtSnapShotCallbackUnregister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt);
+    EXPECT_EQ(error, ACL_ERROR_RT_PARAM_INVALID);
+}
+
+TEST_F(SnapshotTest, SnapShotCallbackFailed)
+{
+    int32_t devId = 0;
+    rtError_t error = rtSetDevice(devId);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotCallbackRegister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUtFailed, nullptr);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_ERROR_SNAPSHOT_CALLBACK_FAILED);
+    
+    error = rtSnapShotCallbackUnregister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUtFailed);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtDeviceReset(devId);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+}
+
+TEST_F(SnapshotTest, SnapShotCallbackRegisterLock)
+{
+    int32_t devId = 0;
+    rtError_t error = rtSetDevice(devId);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotCallbackRegister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt, nullptr);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotProcessLock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    MOCKER(SnapShotProcessBackup).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER(SnapShotProcessRestore).stubs().will(returnValue(RT_ERROR_NONE));
+
+    error = rtSnapShotProcessBackup();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotProcessRestore();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotProcessUnlock();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtSnapShotCallbackUnregister(RT_SNAPSHOT_LOCK_PRE, rtSnapShotCallBackUt);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtDeviceReset(devId);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+}
+
+TEST_F(SnapshotTest, StreamTaskClean)
+{
+    int32_t devId = 0;
+    rtError_t error = rtSetDevice(devId);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    rtStream_t stream;
+    error = rtStreamCreateWithFlags(&stream, 0U, RT_STREAM_PERSISTENT);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    Stream *str = rt_ut::UnwrapOrNull<Stream>(stream);
+    str->bindFlag_.Set(true);
+    error = str->StreamTaskClean();
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtStreamDestroy(stream);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+
+    error = rtDeviceReset(devId);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+}
+
+TEST_F(SnapshotTest, ResetBufferForEvent_Normal) {
+    void* eventAddr = nullptr;
+    int32_t eventId = 0;
+    rtError_t ret = eventPool_->AllocAndInsertEvent(&eventAddr, &eventId);
+    ASSERT_EQ(ret, RT_ERROR_NONE);
+    ASSERT_NE(eventAddr, nullptr);
+
+    ret = eventPool_->ResetBufferForEvent();
+    EXPECT_EQ(ret, RT_ERROR_NONE);
+}
+
+TEST_F(SnapshotTest, ResetBufferForEvent_MultiplePools) {
+    void* eventAddr = nullptr;
+    int32_t eventId = 0;
+
+    for (int i = 0; i < 4 * 1024 * 1024; ++i) {
+        rtError_t ret = eventPool_->AllocAndInsertEvent(&eventAddr, &eventId);
+        ASSERT_EQ(ret, RT_ERROR_NONE);
+    }
+
+    uint16_t poolIndex = eventPool_->GetPoolIndex();
+    EXPECT_GT(poolIndex, 0U);
+
+    rtError_t ret = eventPool_->ResetBufferForEvent();
+    EXPECT_EQ(ret, RT_ERROR_NONE);
+}
+
+TEST_F(SnapshotTest, ResetBufferForEvent_MemsetBuffersFailed) {
+    void* eventAddr = nullptr;
+    int32_t eventId = 0;
+    rtError_t ret = eventPool_->AllocAndInsertEvent(&eventAddr, &eventId);
+    ASSERT_EQ(ret, RT_ERROR_NONE);
+
+    NpuDriver *drv = dynamic_cast<NpuDriver *>(device_->Driver_());
+    EXPECT_NE(drv, nullptr);
+    MOCKER_CPP_VIRTUAL(drv, &NpuDriver::MemSetSync).stubs().will(returnValue(RT_ERROR_DRV_NOT_SUPPORT));
+
+    ret = eventPool_->ResetBufferForEvent();
+    EXPECT_NE(ret, RT_ERROR_NONE);
+}
+
+TEST_F(SnapshotTest, GetPoolIndex_Initial) {
+    uint16_t poolIndex = eventPool_->GetPoolIndex();
+    EXPECT_EQ(poolIndex, 0U);
+}
+
+TEST_F(SnapshotTest, GetPoolIndex_AfterAlloc) {
+    void* eventAddr = nullptr;
+    int32_t eventId = 0;
+
+    rtError_t ret = eventPool_->AllocAndInsertEvent(&eventAddr, &eventId);
+    ASSERT_EQ(ret, RT_ERROR_NONE);
+
+    uint16_t poolIndex = eventPool_->GetPoolIndex();
+    EXPECT_GE(poolIndex, 0U);
+}
+
+TEST_F(SnapshotTest, SaveModuleDataInfoToList) {
+    PlainProgram prog;
+    prog.SetKernelRegType(RT_KERNEL_REG_TYPE_CPU);
+    rtFuncHandle funcHandle = nullptr;
+    funcHandle = nullptr;
+    auto error = rtsRegisterCpuFunc(&prog, "RunCpuKernel", "Abs", &funcHandle);
+    EXPECT_EQ(error, ACL_RT_SUCCESS);
+    EXPECT_EQ(true, funcHandle != nullptr);
+    error = Runtime::Instance()->SaveModuleDataInfoToList(&prog);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+}
+
+TEST_F(SnapshotTest, SnapShotProcessRestore1)
+{
+    rtContext_t ctx;
+    rtError_t error = rtsCtxGetCurrent(&ctx);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+    Context* curCtx = static_cast<Context*>(ctx);
+
+    CaptureModel* captureModel = new CaptureModel();
+    curCtx->models_.push_back(captureModel);
+    captureModel->context_ = curCtx;
+    captureModel->isSoftwareSqEnable_ = true;
+    captureModel->executorFlag_ = EXECUTOR_TS;
+    captureModel->modelType_ = ModelType::RT_MODEL_CAPTURE_MODEL;
+
+    MOCKER_CPP(&SinkTaskMemoryBackup).stubs().will(returnValue(RT_ERROR_NONE));
+    error = ModelBackup(0);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+
+    error = ModelRestore(0);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+}
+
+TEST_F(SnapshotTest, SnapShotProcessRestore2)
+{
+    rtDeviceSqCqInfo_t sqCqInfo1 = {};
+    rtDeviceSqCqInfo_t sqCqInfo2 = {};
+    RawDevice * device = dynamic_cast<RawDevice *>(device_);
+    device->deviceSqCqPool_->deviceSqCqFreeList_.push_back(sqCqInfo1);
+    device->deviceSqCqPool_->deviceSqCqOccupyList_.push_back(sqCqInfo2);
+
+    MOCKER_CPP(&DeviceSqCqPool::AllocSqCqFromDrv).stubs()
+        .will(returnValue(RT_ERROR_NONE))
+        .then(returnValue(1))
+        .then(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP(&DeviceSqCqPool::AllocSqRegVirtualAddr).stubs()
+        .will(returnValue(1))
+        .then(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP(&DeviceSqCqPool::FreeSqCqToDrv).stubs().will(returnValue(RT_ERROR_NONE));
+    rtError_t error = device->RestoreSqCqPool();
+    EXPECT_NE(error, RT_ERROR_NONE);
+    error = device->RestoreSqCqPool();
+    EXPECT_NE(error, RT_ERROR_NONE);
+    error = device->RestoreSqCqPool();
+    EXPECT_EQ(error, RT_ERROR_NONE);
+}
+
+
+TEST_F(SnapshotTest, SnapShotProcessRestore3)
+{
+    rtContext_t ctx;
+    rtError_t error = rtsCtxGetCurrent(&ctx);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+    Context* curCtx = static_cast<Context*>(ctx);
+
+    CaptureModel* captureModel = new CaptureModel();
+    CaptureModel* captureModel1 = new CaptureModel();
+    curCtx->models_.push_back(captureModel);
+    captureModel->context_ = curCtx;
+    captureModel->isSoftwareSqEnable_ = true;
+    captureModel->modelType_ = ModelType::RT_MODEL_CAPTURE_MODEL;
+    captureModel->captureModelStatus_ = RtCaptureModelStatus::READY;
+    captureModel1->modelType_ = ModelType::RT_MODEL_NORMAL;
+    captureModel1->context_ = curCtx;
+    curCtx->models_.push_back(captureModel1);
+
+    rtStream_t stream;
+    error = rtStreamCreateWithFlags(&stream, 0U, RT_STREAM_PERSISTENT);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+    Stream *stm = rt_ut::UnwrapOrNull<Stream>(stream);
+    stm->sqAddr_ = 1;
+    captureModel->ModelPushFrontStream(stm);
+
+    NpuDriver *drv = dynamic_cast<NpuDriver *>(device_->Driver_());
+    EXPECT_NE(drv, nullptr);
+    MOCKER_CPP_VIRTUAL(drv, &NpuDriver::ReAllocResourceId).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP_VIRTUAL(drv, &NpuDriver::LogicCqAllocate).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP_VIRTUAL(drv, &NpuDriver::StreamBindLogicCq).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP_VIRTUAL(drv, &NpuDriver::MemSetSync).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP(&SqAddrMemoryOrder::FreeSqAddr).stubs().will(returnValue(RT_ERROR_NONE));
+
+    RawDevice * device = dynamic_cast<RawDevice *>(device_);
+    MOCKER_CPP_VIRTUAL(device, &RawDevice::RestoreSqCqPool).stubs().will(returnValue(RT_ERROR_NONE));
+    error = SnapShotAclGraphRestore(device);
+    EXPECT_EQ(error, RT_ERROR_NONE);
+    curCtx->models_.clear();
+    captureModel->ModelRemoveStream(stm);
+    delete captureModel;
+    delete captureModel1;
+}
+
+TEST_F(SnapshotTest, SnapShotProcessRestore4)
+{
+    MOCKER_CPP(&SnapShotDeviceRestore).stubs()
+        .will(returnValue(RT_ERROR_NONE))
+        .then(returnValue(RT_ERROR_DRV_NOT_SUPPORT));
+    MOCKER_CPP(&SnapShotResourceRestore).stubs()
+        .will(returnValue(RT_ERROR_DRV_NOT_SUPPORT));  
+    rtError_t error = SnapShotProcessRestore();
+    EXPECT_NE(error, RT_ERROR_NONE);
+
+    error = SnapShotProcessRestore();
+    EXPECT_EQ(error, RT_ERROR_DRV_NOT_SUPPORT);
+}
+
+TEST_F(SnapshotTest, SnapShotProcessRestore_Success)
+{
+    RawDevice *rawDevice = dynamic_cast<RawDevice *>(device_);
+    ASSERT_NE(rawDevice, nullptr);
+    
+    MOCKER_CPP(&SnapShotDeviceRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP(&SnapShotResourceRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    
+    IDeviceSnapshotOps *deviceSnapshotOps = static_cast<IDeviceSnapshotOps *>(deviceSnapshot_);
+    MOCKER_CPP_VIRTUAL(rawDevice, &RawDevice::GetDeviceSnapShot).stubs().will(returnValue(deviceSnapshotOps));
+    
+    MOCKER_CPP_VIRTUAL(deviceSnapshot_, &DeviceSnapshot::OpMemoryRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP_VIRTUAL(deviceSnapshot_, &DeviceSnapshot::ArgsPoolRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP_VIRTUAL(deviceSnapshot_, &DeviceSnapshot::UbArgsPoolRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    
+    MOCKER_CPP(&ModelRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    MOCKER_CPP(&SnapShotAclGraphRestore).stubs().will(returnValue(RT_ERROR_NONE));
+    
+    MOCKER_CPP(&Runtime::RestoreModule).stubs().will(returnValue(RT_ERROR_NONE));
+    
+    rtError_t error = SnapShotProcessRestore();
+    EXPECT_EQ(error, RT_ERROR_NONE);
+}

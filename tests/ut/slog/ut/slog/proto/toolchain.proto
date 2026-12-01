@@ -1,0 +1,17 @@
+syntax = "proto2";
+
+message Log {
+	optional int32 Global_Level = 1 [default = 1];
+}
+
+message Toolchain_Reserved1 {
+}
+
+message Toolchain_Reserved2 {
+}
+
+message Toolchain_Reserved3 {
+}
+
+message Toolchain_Reserved4 {
+}

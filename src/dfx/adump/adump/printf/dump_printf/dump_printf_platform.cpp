@@ -1,0 +1,76 @@
+/**
+ * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+#include <cstring>
+#include "runtime/base.h"
+#include "runtime/dev.h"
+#include "dump_printf_platform.h"
+
+namespace {
+constexpr size_t ADX_CORETYPE_ID_OFFSET = 50U;
+constexpr size_t ADX_BLOCK_NUM = 75U;
+constexpr size_t ADX_MAX_STR_LEN = 1024U * 1024U;
+constexpr size_t ADX_SOC_VERSION_MAX = 50U;
+constexpr const char* PREFIX_ASCEND950 = "Ascend950";
+constexpr size_t ADX_MAX_AICORE_ON_ASCEND950 = 36U;
+constexpr uint32_t ADX_SYNC_TIMEOUT = 60000U;
+constexpr uint32_t ADX_DAVID_TIMEOUT = 60000U * 30U;
+} // namespace
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool AdxIsAscend950();
+
+bool AdxIsAscend950()
+{
+    char socType[ADX_SOC_VERSION_MAX];
+    if ((rtGetSocVersion(socType, ADX_SOC_VERSION_MAX) == RT_ERROR_NONE) &&
+        (strncmp(socType, PREFIX_ASCEND950, strlen(PREFIX_ASCEND950)) == 0)) {
+        return true;
+    }
+
+    return false;
+}
+
+size_t AdxGetCoreTypeIDOffset()
+{
+    if (AdxIsAscend950()) {
+        return ADX_MAX_AICORE_ON_ASCEND950 * 2;
+    }
+
+    return ADX_CORETYPE_ID_OFFSET;
+}
+
+size_t AdxGetBlockNum() {
+    if (AdxIsAscend950()) {
+        return ADX_MAX_AICORE_ON_ASCEND950 * 3;
+    }
+
+    return ADX_BLOCK_NUM;
+}
+
+bool AdxEnableSimtDump(size_t dumpWorkSpaceSize)
+{
+    return AdxIsAscend950() && dumpWorkSpaceSize > AdxGetBlockNum() * ADX_MAX_STR_LEN;
+}
+
+int32_t GetStreamSynchronizeTimeout()
+{
+    int32_t timeout = ADX_SYNC_TIMEOUT;
+    if (AdxIsAscend950()) {
+        timeout = ADX_DAVID_TIMEOUT;
+    }
+    return timeout;
+}
+
+#ifdef __cplusplus
+}
+#endif

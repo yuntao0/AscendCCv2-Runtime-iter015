@@ -1,0 +1,40 @@
+# -----------------------------------------------------------------------------------------------------------
+# Copyright (c) 2025 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+# -----------------------------------------------------------------------------------------------------------
+
+add_library(slog_headers INTERFACE)
+target_include_directories(slog_headers INTERFACE
+    $<BUILD_INTERFACE:${TOOLAHCIN_LOG_DIR}/inc>
+    $<BUILD_INTERFACE:${TOOLAHCIN_LOG_DIR}/inc/toolchain>
+    $<BUILD_INTERFACE:${TOOLAHCIN_LOG_DIR}/../../../pkg_inc>
+    $<BUILD_INTERFACE:${TOOLAHCIN_LOG_DIR}/../../../pkg_inc/base>
+    $<INSTALL_INTERFACE:include>
+    $<INSTALL_INTERFACE:include/slog>
+    $<INSTALL_INTERFACE:include/slog/toolchain>
+)
+
+if (${PRODUCT_SIDE} STREQUAL "device")
+    set(liblog_type "device")
+    if (PRODUCT AND PRODUCT STREQUAL "pegasus")
+        set(liblog_type "mdc")
+    endif()
+
+    if (${liblog_type} STREQUAL "mdc")
+    ############################# [mdc] #########################################
+        add_subdirectory(plog_device_mdc)
+    else ()
+    ############################# [device] #######################################
+        add_subdirectory(plog_device)
+    endif ()
+############################# [ host ] ########################################
+elseif (${PRODUCT_SIDE} STREQUAL "host")
+    add_subdirectory(plog)
+    add_subdirectory(plog_host)
+endif ()
+

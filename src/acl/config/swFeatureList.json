@@ -1,0 +1,11 @@
+{
+  "BF16": {
+    "runtimeVersion": "7.1"
+  },
+  "INF_NAN": {
+    "runtimeVersion": "7.1"
+  },
+  "JIT_COMPILE": {
+    "runtimeVersion": "6.4"
+  }
+}
